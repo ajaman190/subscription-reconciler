@@ -4,5 +4,3 @@ dist/
 coverage/
 *.log
 .DS_Store
-system-plan*.md
-assignment.md
