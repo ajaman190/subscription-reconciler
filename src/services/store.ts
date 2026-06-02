@@ -1,6 +1,10 @@
 import { getDb } from '../db';
 import { StoreEvent, StoreEventType, EntitlementSource } from '../types';
 import { getEntitlementForUpdate, upsertEntitlement } from './entitlement';
+import {
+  scheduleExpirationNotification,
+  clearPendingNotifications,
+} from './notification';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -66,7 +70,7 @@ export async function processStoreEvent(
       return { status: 'ignored' as const, reason: 'out_of_order' };
     }
 
-    // Step 4: Source precedence — only INITIAL_PURCHASE can override another channel
+    // Step 4: Source precedence: only INITIAL_PURCHASE can override another channel
     if (
       current &&
       current.source !== EntitlementSource.STORE &&
@@ -99,6 +103,24 @@ export async function processStoreEvent(
 
     // Step 7: Persist
     await upsertEntitlement(event.userId, updates, trx);
+
+    // Step 8: Notification handling (within same transaction)
+    const extendsExpiry =
+      event.type === StoreEventType.RENEWAL ||
+      event.type === StoreEventType.UN_CANCELLATION ||
+      event.type === StoreEventType.INITIAL_PURCHASE;
+
+    if (extendsExpiry) {
+      await clearPendingNotifications(event.userId, trx);
+    }
+
+    if (transition.active && transition.expiresAt) {
+      await scheduleExpirationNotification(
+        event.userId,
+        transition.expiresAt,
+        trx,
+      );
+    }
 
     return { status: 'processed' as const };
   });
