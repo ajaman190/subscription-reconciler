@@ -1,5 +1,8 @@
 import { Knex } from 'knex';
 import { getDb } from '../db';
+import { EntitlementSource } from '../types';
+import { getEntitlement } from './entitlement';
+import { logStateTransition, buildNextState } from './audit';
 
 export async function pollCarrierForUser(
   userId: string,
@@ -29,15 +32,35 @@ export async function processCarrierPollResult(
   const db = trx || getDb();
   const now = new Date();
 
+  const previous = await getEntitlement(userId, trx);
+
+  const newActive = status === 'active';
+  const newReason = status === 'active' ? 'CARRIER_ACTIVE' : 'CARRIER_INACTIVE';
+
   const updated = await db('entitlements')
     .where('user_id', userId)
     .andWhere('source', 'CARRIER')
     .update({
-      active: status === 'active',
-      reason: status === 'active' ? 'CARRIER_ACTIVE' : 'CARRIER_INACTIVE',
+      active: newActive,
+      reason: newReason,
       last_changed_at: now,
       updated_at: now,
     });
+
+  if (updated > 0 && previous) {
+    await logStateTransition(
+      userId,
+      null,
+      EntitlementSource.CARRIER,
+      previous,
+      buildNextState({
+        active: newActive,
+        source: EntitlementSource.CARRIER,
+        reason: newReason,
+      }),
+      trx,
+    );
+  }
 
   return updated;
 }

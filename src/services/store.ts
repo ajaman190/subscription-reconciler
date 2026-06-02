@@ -5,6 +5,7 @@ import {
   scheduleExpirationNotification,
   clearPendingNotifications,
 } from './notification';
+import { logStateTransition, buildNextState } from './audit';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -104,7 +105,17 @@ export async function processStoreEvent(
     // Step 7: Persist
     await upsertEntitlement(event.userId, updates, trx);
 
-    // Step 8: Notification handling (within same transaction)
+    // Step 8: Audit log
+    await logStateTransition(
+      event.userId,
+      event.eventId,
+      EntitlementSource.STORE,
+      current,
+      buildNextState(updates),
+      trx,
+    );
+
+    // Step 9: Notification handling (within same transaction)
     const extendsExpiry =
       event.type === StoreEventType.RENEWAL ||
       event.type === StoreEventType.UN_CANCELLATION ||
