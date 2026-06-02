@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { getEntitlement } from '../services/entitlement';
+import { getDb } from '../db';
 
 export async function userRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string } }>(
@@ -26,6 +27,28 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
         lastChangedAt: entitlement.lastChangedAt.toISOString(),
         reason: entitlement.reason,
       });
+    },
+  );
+
+  app.get<{ Params: { id: string } }>(
+    '/users/:id/timeline',
+    async (request, reply) => {
+      const entries = await getDb()('audit_log')
+        .where('user_id', request.params.id)
+        .orderBy('created_at', 'asc')
+        .select('*');
+
+      const timeline = entries.map(
+        (entry: Record<string, unknown>) => ({
+          timestamp: (entry.created_at as Date).toISOString(),
+          eventId: entry.event_id,
+          source: entry.source,
+          previousState: entry.previous_state,
+          nextState: entry.next_state,
+        }),
+      );
+
+      return reply.send({ userId: request.params.id, timeline });
     },
   );
 }
