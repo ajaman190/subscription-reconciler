@@ -12,6 +12,7 @@ This boots the Fastify service, PostgreSQL, runs migrations, seeds sample data, 
 
 - **API:** http://localhost:3000
 - **Health:** http://localhost:3000/health
+- **Postman:** Import `postman_collection.json` to explore and test all endpoints interactively
 
 ### Running Tests
 

@@ -1,0 +1,359 @@
+{
+  "info": {
+    "_postman_id": "a1b2c3d4-e5f6-4890-a567-ef1234567890",
+    "name": "Subscription Reconciler",
+    "description": "Test collection for all endpoints",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "_exporter_id": "0"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": ["{{baseUrl}}"],
+              "path": ["health"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Store Webhooks",
+      "item": [
+        {
+          "name": "1. INITIAL_PURCHASE (New subscription)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventId\": \"evt_test_001\",\n  \"userId\": \"u_postman\",\n  \"type\": \"INITIAL_PURCHASE\",\n  \"eventTimeMs\": 1748870400000,\n  \"productId\": \"premium_monthly\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/store",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "store"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "2. Duplicate (Same eventId, should return duplicate)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventId\": \"evt_test_001\",\n  \"userId\": \"u_postman\",\n  \"type\": \"INITIAL_PURCHASE\",\n  \"eventTimeMs\": 1748870400000,\n  \"productId\": \"premium_monthly\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/store",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "store"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "3. RENEWAL (Extend subscription)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventId\": \"evt_test_002\",\n  \"userId\": \"u_postman\",\n  \"type\": \"RENEWAL\",\n  \"eventTimeMs\": 1751462400000,\n  \"productId\": \"premium_monthly\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/store",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "store"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "4. CANCELLATION (Cancel, stays active until expiry)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventId\": \"evt_test_003\",\n  \"userId\": \"u_postman\",\n  \"type\": \"CANCELLATION\",\n  \"eventTimeMs\": 1751548800000,\n  \"productId\": \"premium_monthly\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/store",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "store"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "5. EXPIRATION (Subscription ends)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventId\": \"evt_test_004\",\n  \"userId\": \"u_postman\",\n  \"type\": \"EXPIRATION\",\n  \"eventTimeMs\": 1754054400000,\n  \"productId\": \"premium_monthly\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/store",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "store"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "6. Out-of-order (Old event after newer, should be ignored)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventId\": \"evt_test_005\",\n  \"userId\": \"u_postman\",\n  \"type\": \"RENEWAL\",\n  \"eventTimeMs\": 1748870000000,\n  \"productId\": \"premium_monthly\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/store",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "store"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "7. Cross-channel (Store event on CARRIER user, should be ignored)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventId\": \"evt_test_006\",\n  \"userId\": \"u_carrier_1\",\n  \"type\": \"CANCELLATION\",\n  \"eventTimeMs\": 9999999999999,\n  \"productId\": \"premium_monthly\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/store",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "store"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "8. Validation (Missing fields, should return 400)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"u_postman\",\n  \"type\": \"INITIAL_PURCHASE\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/store",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "store"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Marketplace",
+      "item": [
+        {
+          "name": "1. Bulk Revoke (Mixed batch)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userIds\": [\"u_marketplace_active\", \"u_store_active\", \"u_nonexistent\"]\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/marketplace/revoke",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "marketplace", "revoke"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "2. Validation (Empty array, should return 400)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userIds\": []\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/marketplace/revoke",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "marketplace", "revoke"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Entitlement Read",
+      "item": [
+        {
+          "name": "1. Active STORE user",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/u_store_active/entitlement",
+              "host": ["{{baseUrl}}"],
+              "path": ["users", "u_store_active", "entitlement"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "2. CARRIER user",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/u_carrier_1/entitlement",
+              "host": ["{{baseUrl}}"],
+              "path": ["users", "u_carrier_1", "entitlement"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "3. Unknown user (returns NONE)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/u_nonexistent/entitlement",
+              "host": ["{{baseUrl}}"],
+              "path": ["users", "u_nonexistent", "entitlement"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "4. Postman test user (after store webhooks)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/u_postman/entitlement",
+              "host": ["{{baseUrl}}"],
+              "path": ["users", "u_postman", "entitlement"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Mock Carrier",
+      "item": [
+        {
+          "name": "1. Poll carrier status (randomized)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/mock/carrier/plan?userId=u_carrier_1",
+              "host": ["{{baseUrl}}"],
+              "path": ["mock", "carrier", "plan"],
+              "query": [{ "key": "userId", "value": "u_carrier_1" }]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "2. Validation (Missing userId, should return 400)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/mock/carrier/plan",
+              "host": ["{{baseUrl}}"],
+              "path": ["mock", "carrier", "plan"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Timeline (Stretch)",
+      "item": [
+        {
+          "name": "1. Timeline for postman test user",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/u_postman/timeline",
+              "host": ["{{baseUrl}}"],
+              "path": ["users", "u_postman", "timeline"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "2. Timeline for unknown user (empty)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/u_nonexistent/timeline",
+              "host": ["{{baseUrl}}"],
+              "path": ["users", "u_nonexistent", "timeline"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "3. Timeline for marketplace user (shows revoke)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/u_marketplace_active/timeline",
+              "host": ["{{baseUrl}}"],
+              "path": ["users", "u_marketplace_active", "timeline"]
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}
