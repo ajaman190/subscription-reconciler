@@ -1,5 +1,6 @@
 import Fastify, { FastifyInstance } from 'fastify';
 import { webhookRoutes } from './routes/webhooks';
+import { mockRoutes } from './routes/mock';
 
 interface AppOptions {
   logger?: boolean;
@@ -15,6 +16,7 @@ export function buildApp(opts: AppOptions = {}): FastifyInstance {
   });
 
   app.register(webhookRoutes);
+  app.register(mockRoutes);
 
   return app;
 }
