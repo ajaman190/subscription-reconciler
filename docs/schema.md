@@ -6,7 +6,7 @@ PostgreSQL 16. All timestamps stored as `TIMESTAMPTZ` (timezone aware).
 
 ## Table: `entitlements`
 
-Canonical entitlement state. One row per user.
+One row per user. This is the canonical state. every read and every mutation goes through this table.
 
 ```sql
 CREATE TABLE entitlements (
@@ -29,37 +29,36 @@ CREATE TABLE entitlements (
 |--------|---------|
 | `user_id` | Natural primary key. Users are identified by string IDs (e.g., `u_42`). |
 | `active` | Whether the user currently has premium access. |
-| `source` | Which channel owns this entitlement: `STORE`, `CARRIER`, `MARKETPLACE`, or `NONE`. Determines which channel is allowed to mutate this record. |
-| `expires_at` | When premium access expires. Only meaningful for `STORE` users (deterministic 30-day periods). `NULL` for `CARRIER` and `MARKETPLACE` (continuous until revoked/inactive). |
-| `last_changed_at` | Server-side timestamp of the most recent state mutation. Used in the read endpoint response. |
-| `reason` | The event or action that caused the current state (e.g., `RENEWAL`, `CARRIER_INACTIVE`, `MARKETPLACE_REVOKED`). |
-| `last_event_time_ms` | The `eventTimeMs` from the most recently applied store webhook. Used strictly for out-of-order resolution — incoming store events are only applied if their `eventTimeMs` exceeds this value. Defaults to 0 (accepts any first event). |
-| `carrier_last_polled_at` | When this user was last polled by the carrier worker. The SKIP LOCKED polling query selects users where this is NULL or older than 5 minutes, ensuring each user is polled at most once per interval even with multiple workers. |
+| `source` | Which channel owns this entitlement: `STORE`, `CARRIER`, `MARKETPLACE`, or `NONE`. Also controls which channel is allowed to mutate it (see source precedence in design.md). |
+| `expires_at` | When premium access expires. Only meaningful for `STORE` users (they have deterministic 30-day periods). `NULL` for `CARRIER` and `MARKETPLACE` since those are continuous until polled/revoked. |
+| `last_changed_at` | Server-side timestamp of the most recent state mutation. Returned in the entitlement read response. |
+| `reason` | What caused the current state. e.g., `RENEWAL`, `CARRIER_INACTIVE`, `MARKETPLACE_REVOKED`. Useful for debugging and for the read endpoint. |
+| `last_event_time_ms` | The `eventTimeMs` from the most recently applied store webhook. Used strictly for out-of-order resolution. incoming store events are only applied if their `eventTimeMs` exceeds this value. Defaults to 0 so the first event is always accepted. |
+| `carrier_last_polled_at` | When this user was last polled by the carrier worker. The polling query uses `SKIP LOCKED` and selects users where this is NULL or older than 5 minutes, which naturally prevents double-polling across concurrent workers. |
 | `created_at` / `updated_at` | Standard audit timestamps. |
 
 ### Indexes
 
 ```sql
--- Carrier polling: find CARRIER users due for polling
 CREATE INDEX idx_entitlements_carrier_poll
   ON entitlements (source, carrier_last_polled_at)
   WHERE source = 'CARRIER';
 
--- Notification scheduling: find active entitlements approaching expiration
 CREATE INDEX idx_entitlements_expiring
   ON entitlements (expires_at)
   WHERE active = true AND expires_at IS NOT NULL;
 ```
 
-**Why partial indexes:** The carrier poll index only needs CARRIER rows (typically a fraction of all users). The expiration index only needs active rows with a defined expiry. Partial indexes are smaller and faster to scan.
+Both are partial indexes. The carrier poll index only includes `CARRIER` rows (typically a small fraction of all users). The expiration index only includes active rows with a set expiry. Keeping them partial means they stay small and fast to scan.
 
 ---
 
 ## Table: `store_events`
 
-Records every store webhook received. Serves two purposes:
-1. **Idempotency** — duplicate `event_id` is rejected via PRIMARY KEY conflict
-2. **Audit trail** — all events are recorded regardless of whether they changed entitlement state
+Every store webhook that hits the service gets recorded here, regardless of whether it actually changed the entitlement. This gives us two things:
+
+1. **Idempotency**. duplicate `event_id` is rejected via the PRIMARY KEY constraint
+2. **Audit trail**. even out-of-order or ignored events are preserved
 
 ```sql
 CREATE TABLE store_events (
@@ -76,12 +75,12 @@ CREATE TABLE store_events (
 
 | Column | Purpose |
 |--------|---------|
-| `event_id` | Natural dedup key from the webhook payload. INSERT fails with 23505 on duplicate, which the service catches to return 200 OK. |
-| `user_id` | Which user this event belongs to. Indexed for timeline/audit queries. |
-| `type` | The event type (INITIAL_PURCHASE, RENEWAL, etc.). |
-| `event_time_ms` | Timestamp from the webhook payload (milliseconds since epoch). Used for out-of-order resolution. |
+| `event_id` | Natural dedup key from the webhook payload. On duplicate, INSERT fails with error code 23505. the service catches this and returns 200 OK. |
+| `user_id` | Which user this event is for. Indexed for timeline queries. |
+| `type` | Event type (INITIAL_PURCHASE, RENEWAL, etc.). |
+| `event_time_ms` | Timestamp from the webhook payload, in milliseconds since epoch. Used for out-of-order resolution against `entitlements.last_event_time_ms`. |
 | `product_id` | Subscription product identifier (e.g., `premium_monthly`). |
-| `processed_at` | Server-side ingestion time. Distinct from `event_time_ms` — the event may have occurred hours or days before arrival. |
+| `processed_at` | When our server received the event. Distinct from `event_time_ms`. a late event might have `event_time_ms` from 3 days ago but `processed_at` of right now. |
 
 ### Indexes
 
@@ -93,7 +92,7 @@ CREATE INDEX idx_store_events_user_id ON store_events (user_id);
 
 ## Table: `notifications`
 
-Tracks expiration notifications. Each row represents a "your premium expires soon" alert.
+Each row represents a scheduled "your premium expires soon" notification.
 
 ```sql
 CREATE TABLE notifications (
@@ -112,36 +111,32 @@ CREATE TABLE notifications (
 | Column | Purpose |
 |--------|---------|
 | `id` | Auto-incrementing surrogate key. |
-| `user_id` | Which user receives this notification. |
-| `type` | Notification type. Currently only `PREMIUM_EXPIRES_SOON`. Extensible for future notification types. |
-| `scheduled_for` | When this notification should be sent. The sender worker picks up rows where `scheduled_for <= NOW()`. |
-| `sent_at` | NULL means pending. Non-NULL means sent. The sender sets this to the current time when dispatching. |
-| `for_expires_at` | Which expiration period this notification is for. Prevents duplicate notifications: if a user's subscription is renewed (new `expires_at`), a new notification with a different `for_expires_at` can be scheduled without violating the unique constraint. |
+| `user_id` | Who gets the notification. |
+| `type` | Currently just `PREMIUM_EXPIRES_SOON`. Keeping it as a column makes it easy to add other notification types later without schema changes. |
+| `scheduled_for` | When to send it. The sender worker picks up rows where `scheduled_for <= NOW()`. |
+| `sent_at` | NULL = pending, non-NULL = sent. The sender stamps this when it dispatches. |
+| `for_expires_at` | Which expiration this notification is tied to. This is what makes the unique constraint work correctly across renewals (see below). |
 | `created_at` | When the notification was scheduled. |
 
 ### Constraints & Indexes
 
 ```sql
--- At-most-once guarantee: one notification per user per expiration period
 ALTER TABLE notifications
   ADD CONSTRAINT uq_notifications_user_type_expires
   UNIQUE (user_id, type, for_expires_at);
 
--- Sender worker: find pending notifications that are due
 CREATE INDEX idx_notifications_pending
   ON notifications (scheduled_for)
   WHERE sent_at IS NULL;
 ```
 
-**Why `for_expires_at` in the unique constraint:** A simple `UNIQUE(user_id, type)` would prevent sending a new notification after renewal. Including `for_expires_at` allows one notification per expiration period while still preventing duplicates within the same period.
+Why `for_expires_at` in the unique constraint: a simpler `UNIQUE(user_id, type)` would block re-notification after renewal. Say a user's subscription expires June 10, they get notified, then they renew. now they expire July 10. With just `UNIQUE(user_id, type)`, the July notification would be rejected as a duplicate. Including `for_expires_at` scopes the uniqueness to each expiration period.
 
 ---
 
 ## Table: `audit_log`
 
-*Created in core migrations, populated in stretch work.*
-
-Records every entitlement state transition for reconstructing user history.
+Captures every entitlement state transition so we can reconstruct a user's subscription history.
 
 ```sql
 CREATE TABLE audit_log (
@@ -160,19 +155,18 @@ CREATE TABLE audit_log (
 | Column | Purpose |
 |--------|---------|
 | `id` | Auto-incrementing surrogate key. |
-| `user_id` | Which user's entitlement changed. |
-| `event_id` | The triggering event ID, if available. NULL for carrier polls and marketplace revokes (they have no event IDs). |
-| `source` | Which channel triggered the transition (STORE, CARRIER, MARKETPLACE). |
-| `previous_state` | JSONB snapshot of `{active, source, reason, expiresAt}` before the change. NULL for first-time entitlement creation. |
+| `user_id` | Whose entitlement changed. |
+| `event_id` | The triggering event ID when available. NULL for carrier polls and marketplace revokes since those don't have webhook event IDs. |
+| `source` | Which channel triggered the change (STORE, CARRIER, MARKETPLACE). |
+| `previous_state` | JSONB snapshot of `{active, source, reason, expiresAt}` before the change. NULL when the entitlement is being created for the first time. |
 | `next_state` | JSONB snapshot of the state after the change. |
-| `created_at` | When the transition occurred. |
+| `created_at` | When the transition happened. |
 
 ### Indexes
 
 ```sql
--- Timeline queries: all transitions for a user, ordered chronologically
 CREATE INDEX idx_audit_log_user_timeline
   ON audit_log (user_id, created_at);
 ```
 
-**Why JSONB for state:** Captures the full entitlement snapshot without coupling the audit schema to the entitlement table's column structure. If new fields are added to entitlements, the audit log captures them automatically without migration.
+I went with JSONB for the state snapshots instead of individual columns. It captures the full entitlement shape without coupling the audit table to the entitlement schema. if we add new fields to entitlements later, the audit log picks them up automatically without a migration.

@@ -27,7 +27,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: sh -c "npx knex migrate:latest && node dist/index.js"
+    command: sh -c "npx knex migrate:latest && npx knex seed:run && node dist/index.js"
 
 volumes:
   pgdata:

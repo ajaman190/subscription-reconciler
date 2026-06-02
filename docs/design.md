@@ -2,15 +2,13 @@
 
 ## Overview
 
-This document outlines the architecture for the Premium Entitlement Reconciler, the single source of truth for user subscriptions across three disparate sales channels.
-
-Because each channel operates on completely different integration paradigms, I've designed the reconciler to efficiently defend data integrity against duplicate events, out-of-order webhooks and concurrent polling race conditions.
+The reconciler is the single source of truth for whether a user has premium access. Three sales channels can independently grant or revoke it, so the core challenge is making sure they don't step on each other.
 
 | Channel | Integration | Behaviour |
 | --- | --- | --- |
 | **In-app Store** | Pushes webhooks | At-least-once delivery, no ordering, events may arrive days late |
-| **Mobile Carrier** | Polled API | Runs every 5 minutes. Must support multiple concurrent workers |
-| **Marketplace** | Bulk webhook | Pushes a massive array of user IDs once a month to revoke access. |
+| **Mobile Carrier** | Polled API | Every 5 minutes, multiple worker instances may run concurrently |
+| **Marketplace** | Bulk webhook | Sends an array of user IDs once a month to revoke access |
 
 ```text
 ┌─────────────┐    POST /webhooks/store        ┌──────────────────────┐
@@ -28,29 +26,29 @@ Because each channel operates on completely different integration paradigms, I'v
                                                         ▼
                                                  GET /users/:id/entitlement
                                                  (canonical truth)
-
 ```
 
 ---
 
 ## Entitlement Ownership Model
 
-To prevent cross-channel data corruption, the system enforces a strict **Ownership Model**. Each user has a maximum of one active entitlement record, owned by exactly one source (`STORE`, `CARRIER`, `MARKETPLACE`, or `NONE`).
+Each user has at most one entitlement record, owned by exactly one source (`STORE`, `CARRIER`, `MARKETPLACE`, or `NONE`).
 
-**The Golden Rule:** A channel can only mutate a user's entitlement if it currently owns it.
-**The Exception:** An explicit `INITIAL_PURCHASE` from the Store acts as an override, terminating the previous source's ownership and starting a new billing cycle.
+The core rule is simple: **a channel can only mutate a user's entitlement if it currently owns it.** A delayed store CANCELLATION shouldn't be able to kill someone's active carrier plan.
+
+The one exception is `INITIAL_PURCHASE` from the store. If a user explicitly buys a new subscription, that overrides whatever source they had before. It's an intentional action, not a stale event.
 
 | Current Source | Incoming Event | Outcome |
 | --- | --- | --- |
-| CARRIER | STORE: CANCELLATION | Ignored. Event logged for audit, but state remains unchanged to protect the active carrier plan. |
-| CARRIER | STORE: INITIAL_PURCHASE | Applied. The user explicitly bought a new sub, overriding the carrier. |
-| MARKETPLACE | STORE: RENEWAL | Ignored. Renewals do not trigger ownership changes. |
+| CARRIER | STORE: CANCELLATION | Ignored. Event logged for audit, state stays unchanged. |
+| CARRIER | STORE: INITIAL_PURCHASE | Applied. User explicitly bought a new sub, so ownership transfers to STORE. |
+| MARKETPLACE | STORE: RENEWAL | Ignored. Renewals don't trigger ownership changes. |
 
 ---
 
 ## Store Event State Machine
 
-The App Store webhook is noisy and unreliable. The system applies specific state transitions based on the event type, while relying on database constraints to handle the noise.
+The store webhook is noisy: at-least-once delivery, no ordering, events can arrive days late. The system needs to handle all of that without corrupting state.
 
 | Event Type | active | reason | expiresAt |
 | --- | --- | --- | --- |
@@ -61,23 +59,25 @@ The App Store webhook is noisy and unreliable. The system applies specific state
 | EXPIRATION | false | EXPIRATION | set to event time |
 | UN_CANCELLATION | true | UN_CANCELLATION | `eventTime + 30 days` |
 
-**Note on Cancellations:** `CANCELLATION` and `BILLING_ISSUE` events do not modify `expires_at`. The user retains their paid premium access until the existing expiration date is reached.
+Note: `CANCELLATION` and `BILLING_ISSUE` do not touch `expires_at`. The user already paid for the current period, so they keep access until it runs out.
 
-### Handling Webhook Chaos
+### Handling the chaos
 
-* **Idempotency:** `event_id` is the primary key on the `store_events` audit table. Duplicate payloads hit a unique constraint violation, returning a `200 OK` with zero side effects.
-* **Out-of-Order & Late Events:** The `entitlements` table tracks `last_event_time_ms`. Incoming events are only applied if their timestamp is strictly greater than the baseline. Late events are logged in the audit table but safely ignored by the state machine.
-* **Time Skew Protection:** `eventTimeMs` is used exclusively for ordering. Expiration dates are calculated via deterministic server logic (e.g., +30 days) to prevent delayed webhooks from granting incorrect premium durations.
+**Idempotency:** Kept `event_id` as the primary key on `store_events`. If the same event arrives twice, the INSERT hits a unique constraint violation. We catch the 23505 error and return `200 OK` with zero side effects.
+
+**Out-of-order and late events:** The `entitlements` table tracks `last_event_time_ms`. An incoming event is only applied if its timestamp is strictly greater. If a 3-day-old event shows up after a newer one was already processed, it gets recorded in `store_events` (for audit) but doesn't touch the entitlement.
+
+**Time skew:** `eventTimeMs` is only used for ordering, never for computing business logic dates. Expiration is always `eventTimeMs + 30 days`, which is deterministic regardless of when the event actually arrives.
 
 ---
 
-## Carrier Polling (Concurrent Worker Design)
+## Carrier Polling
 
-Multiple worker instances run the polling cron job simultaneously. To prevent them from DDOSing the carrier API or double-processing users, the system leverages Postgres row-level locking.
+Multiple worker instances run concurrently. The two problems to solve: don't poll the same user twice in a 5-minute window, and don't hold DB locks while waiting on a third-party HTTP response.
 
-### The `SKIP LOCKED` Queue
+### SKIP LOCKED instead of advisory locks
 
-Instead of a global advisory lock, workers grab distinct batches of users:
+A global advisory lock would mean only one worker runs at a time while the rest sit idle. Instead, each worker grabs a distinct batch using row-level locks:
 
 ```sql
 SELECT user_id FROM entitlements
@@ -86,47 +86,56 @@ WHERE source = 'CARRIER'
        OR carrier_last_polled_at < NOW() - INTERVAL '5 minutes')
 LIMIT 100
 FOR UPDATE SKIP LOCKED;
-
 ```
 
-### The Three-Phase Transaction
+Three workers can process three different batches of 100 users simultaneously.
 
-Holding a database lock open while making network requests to a third-party API (may slow or hangs) led to database connection pool exhaustion. To avoid this, Workers execute a strict three-phase pattern:
+### Three-phase transaction
 
-1. **Claim (Fast DB TX):** Grab a batch with `SKIP LOCKED`, update `carrier_last_polled_at`, and `COMMIT`.
-2. **Fetch (Network I/O):** Execute HTTP calls to the carrier API concurrently (e.g., limit concurrency to 20 sockets). No DB locks are held here.
-3. **Resolve (Fast DB TX):** Open a new transaction to update the active/inactive status. We include an `AND source = 'CARRIER'` guard in this update query to ensure the user didn't switch to a Store plan during Phase 2.
+Holding a DB lock open during an HTTP call to the carrier API is asking for trouble. If the carrier is slow or down, we're holding row locks for seconds or minutes, which can exhaust the connection pool. So I split the work into three phases:
+
+1. **Claim (fast TX).** Grab a batch with `SKIP LOCKED`, stamp `carrier_last_polled_at`, commit. Lock held for ~1ms.
+2. **Fetch (no locks).** Make the HTTP calls concurrently, capped at 20 at a time. No database connections or locks are held.
+3. **Resolve (fast TX).** Update each user's active/inactive status. The UPDATE includes `AND source = 'CARRIER'` so if a store `INITIAL_PURCHASE` changed the user's source during Phase 2, this quietly matches zero rows instead of overwriting it.
 
 ---
 
 ## Marketplace Bulk Revoke
 
-The marketplace pushes massive arrays of user IDs to be revoked.
+Straightforward, but two things matter:
 
-* **Isolation:** The SQL `UPDATE` query mandates `WHERE source = 'MARKETPLACE'`. This guarantees that Store and Carrier users accidentally included in the partner's payload are completely unaffected.
-* **Chunking:** To prevent memory bloat and query timeouts, the Fastify route slices payloads of any size into chunks of 1,000, executing the updates sequentially.
+**Isolation:** The UPDATE query includes `WHERE source = 'MARKETPLACE'`. If the marketplace partner accidentally includes a store or carrier user in their payload, nothing happens to them.
+
+**Chunking:** The monthly payload could be large. Rather than sending one UPDATE with thousands of IDs (which would bloat PG memory and hold locks too long), the service slices the array into batches of 1000 and runs them sequentially.
 
 ---
 
 ## Expiration Notification System
 
-Only `STORE` users have deterministic expiration dates (Carrier and Marketplace are continuous until polled/revoked). The notification system requires an at-most-once delivery guarantee.
+Only store users have a known expiration date (carrier and marketplace subscriptions are continuous until polled or revoked). So expiring-soon notifications are scoped to store users only.
 
-* **Idempotent Scheduling:** A `UNIQUE(user_id, type, for_expires_at)` constraint on the `notifications` table ensures a user cannot have duplicate notifications scheduled for the same expiration event.
-* **Renewal Cleanup:** If a user renews, pending notifications are deleted and a new one is scheduled if the new expiry falls within 24 hours.
+### At-most-once guarantee
 
-### Defense in Depth: The Sanity Join
+The `notifications` table has a `UNIQUE(user_id, type, for_expires_at)` constraint. If something tries to schedule a duplicate notification for the same expiration period, `ON CONFLICT IGNORE` silently drops it. The `for_expires_at` column is what makes this work: after a renewal the expiry date changes, so a new notification for the new period is allowed while the old one can't be duplicated.
 
-To eliminate race conditions between a last-second renewal and the notification sender worker, the sender performs a validation join at the exact moment of dispatch:
+### Renewal cleanup
+
+When a RENEWAL or UN_CANCELLATION comes in, the service deletes any pending (unsent) notifications for that user before scheduling a new one for the updated expiry. This prevents stale "expires soon" messages from going out after a successful renewal.
+
+### The sanity join
+
+There's a race condition I wanted to close: what if a user renews at the exact moment the sender worker picks up their notification? The renewal transaction deletes the pending notification, but the sender might have already grabbed it with `SKIP LOCKED`.
+
+To handle this, the sender query JOINs against the `entitlements` table and checks that `expires_at` is still within 24 hours:
 
 ```sql
 SELECT n.* FROM notifications n
 JOIN entitlements e ON e.user_id = n.user_id
 WHERE n.scheduled_for <= NOW()
   AND n.sent_at IS NULL
+  AND e.active = true
   AND e.expires_at <= NOW() + INTERVAL '24 hours'
 FOR UPDATE OF n SKIP LOCKED;
-
 ```
 
-If a renewal pushed the `expires_at` date out 30 days right before the worker picked up the row, the join's 24-hour condition fails, safely skipping the false alarm.
+If the renewal pushed `expires_at` out to 30 days from now, the 24-hour condition fails and the notification is quietly skipped.

@@ -1,29 +1,22 @@
-# API Specification
+# API Reference
 
 Base URL: `http://localhost:3000`
 
 ---
 
-## Health Check
+## `GET /health`
 
-### `GET /health`
-
-Returns service health status.
-
-**Response:**
 ```json
 { "status": "ok" }
 ```
 
 ---
 
-## Store Webhook
-
-### `POST /webhooks/store`
+## `POST /webhooks/store`
 
 Ingests a subscription event from the in-app store.
 
-**Request Body:**
+**Request:**
 ```json
 {
   "eventId": "evt_abc123",
@@ -36,46 +29,29 @@ Ingests a subscription event from the in-app store.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| eventId | string | yes | Unique event identifier for idempotency |
+| eventId | string | yes | Unique event ID, used for idempotency |
 | userId | string | yes | User identifier |
 | type | string | yes | One of: INITIAL_PURCHASE, RENEWAL, CANCELLATION, BILLING_ISSUE, EXPIRATION, UN_CANCELLATION |
-| eventTimeMs | number | yes | Event timestamp in milliseconds since epoch |
-| productId | string | yes | Subscription product identifier |
+| eventTimeMs | number | yes | Event timestamp in ms since epoch |
+| productId | string | yes | Subscription product (e.g., `premium_monthly`) |
 
-**Response (200 — processed or duplicate):**
+**Responses:**
+
+All return `200`. The `status` field tells you what happened.
+
 ```json
-{
-  "status": "processed",
-  "userId": "u_42",
-  "eventId": "evt_abc123"
-}
+{ "status": "processed", "userId": "u_42", "eventId": "evt_abc123" }
+```
+```json
+{ "status": "duplicate", "userId": "u_42", "eventId": "evt_abc123" }
+```
+```json
+{ "status": "ignored", "reason": "out_of_order", "userId": "u_42", "eventId": "evt_abc123" }
 ```
 
-**Response (200 — duplicate):**
+Validation errors return `400`:
 ```json
-{
-  "status": "duplicate",
-  "userId": "u_42",
-  "eventId": "evt_abc123"
-}
-```
-
-**Response (200 — out of order / ignored):**
-```json
-{
-  "status": "ignored",
-  "reason": "out_of_order",
-  "userId": "u_42",
-  "eventId": "evt_abc123"
-}
-```
-
-**Response (400 — validation error):**
-```json
-{
-  "error": "Bad Request",
-  "message": "body must have required property 'eventId'"
-}
+{ "error": "Bad Request", "message": "body must have required property 'eventId'" }
 ```
 
 **Example:**
@@ -93,13 +69,11 @@ curl -X POST http://localhost:3000/webhooks/store \
 
 ---
 
-## Marketplace Bulk Revoke
+## `POST /webhooks/marketplace/revoke`
 
-### `POST /webhooks/marketplace/revoke`
+Revokes premium for marketplace-granted users. Only touches users whose source is currently `MARKETPLACE`.
 
-Revokes premium access for a list of marketplace-granted users. Only affects users whose current source is `MARKETPLACE`.
-
-**Request Body:**
+**Request:**
 ```json
 {
   "userIds": ["u_42", "u_91", "u_133"]
@@ -108,7 +82,7 @@ Revokes premium access for a list of marketplace-granted users. Only affects use
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| userIds | string[] | yes | Array of user IDs to revoke (non-empty) |
+| userIds | string[] | yes | Non-empty array of user IDs to revoke |
 
 **Response (200):**
 ```json
@@ -118,16 +92,8 @@ Revokes premium access for a list of marketplace-granted users. Only affects use
 }
 ```
 
-`revoked` — users whose marketplace entitlement was deactivated.
-`skipped` — users who were not found or whose source was not MARKETPLACE.
-
-**Response (400):**
-```json
-{
-  "error": "Bad Request",
-  "message": "body must have required property 'userIds'"
-}
-```
+- `revoked`: marketplace entitlements that were deactivated
+- `skipped`: users not found, or whose source wasn't MARKETPLACE
 
 **Example:**
 ```bash
@@ -138,11 +104,9 @@ curl -X POST http://localhost:3000/webhooks/marketplace/revoke \
 
 ---
 
-## Entitlement Read
+## `GET /users/:id/entitlement`
 
-### `GET /users/:id/entitlement`
-
-Returns the canonical current entitlement state for a user.
+Returns the current entitlement state for a user.
 
 **Response (200):**
 ```json
@@ -157,21 +121,15 @@ Returns the canonical current entitlement state for a user.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| active | boolean | Whether the user currently has premium access |
+| active | boolean | Whether the user has premium right now |
 | source | string | STORE, CARRIER, MARKETPLACE, or NONE |
-| expiresAt | string \| null | ISO 8601 expiration timestamp. Null for CARRIER/MARKETPLACE users. |
-| lastChangedAt | string \| null | ISO 8601 timestamp of last state change |
-| reason | string \| null | Reason for the current state |
+| expiresAt | string \| null | ISO 8601 timestamp. Null for CARRIER/MARKETPLACE (no set expiry). |
+| lastChangedAt | string \| null | When the state last changed |
+| reason | string \| null | What caused the current state |
 
-For unknown users, returns a default NONE entitlement:
+Unknown users return a default response instead of 404:
 ```json
-{
-  "active": false,
-  "source": "NONE",
-  "expiresAt": null,
-  "lastChangedAt": null,
-  "reason": null
-}
+{ "active": false, "source": "NONE", "expiresAt": null, "lastChangedAt": null, "reason": null }
 ```
 
 **Example:**
@@ -181,32 +139,19 @@ curl http://localhost:3000/users/u_42/entitlement
 
 ---
 
-## Mock Carrier Endpoint
-
-### `GET /mock/carrier/plan?userId=:userId`
+## `GET /mock/carrier/plan?userId=:userId`
 
 Simulates the carrier's plan status API. Responses are randomized.
 
-**Query Parameters:**
+| Param | Type | Required |
+|-------|------|----------|
+| userId | string | yes |
 
-| Param | Type | Required | Description |
-|-------|------|----------|-------------|
-| userId | string | yes | User identifier |
-
-**Response (200 — 85% probability):**
-```json
-{ "status": "active" }
-```
-
-**Response (200 — 10% probability):**
-```json
-{ "status": "inactive" }
-```
-
-**Response (500 — 5% probability):**
-```json
-{ "status": "api_error" }
-```
+| Response | Probability | HTTP Status |
+|----------|-------------|-------------|
+| `{ "status": "active" }` | 85% | 200 |
+| `{ "status": "inactive" }` | 10% | 200 |
+| `{ "status": "api_error" }` | 5% | 500 |
 
 **Example:**
 ```bash
@@ -215,11 +160,9 @@ curl http://localhost:3000/mock/carrier/plan?userId=u_42
 
 ---
 
-## Timeline (Stretch)
+## `GET /users/:id/timeline` (stretch)
 
-### `GET /users/:id/timeline`
-
-Returns the reconstructed history of entitlement state changes from the audit log.
+Reconstructs the user's entitlement history from the audit log, ordered chronologically.
 
 **Response (200):**
 ```json
@@ -237,27 +180,12 @@ Returns the reconstructed history of entitlement state changes from the audit lo
         "reason": "INITIAL_PURCHASE",
         "expiresAt": "2026-05-31T10:00:00.000Z"
       }
-    },
-    {
-      "timestamp": "2026-05-20T11:23:00.000Z",
-      "eventId": "evt_002",
-      "source": "STORE",
-      "previousState": {
-        "active": true,
-        "source": "STORE",
-        "reason": "INITIAL_PURCHASE",
-        "expiresAt": "2026-05-31T10:00:00.000Z"
-      },
-      "nextState": {
-        "active": true,
-        "source": "STORE",
-        "reason": "RENEWAL",
-        "expiresAt": "2026-06-19T11:23:00.000Z"
-      }
     }
   ]
 }
 ```
+
+`previousState` is null for the first entry (no prior state). `eventId` is null for carrier polls and marketplace revokes.
 
 **Example:**
 ```bash
