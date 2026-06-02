@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { processStoreEvent } from '../services/store';
+import { revokeMarketplaceEntitlements } from '../services/marketplace';
 import { StoreEventType, StoreEvent } from '../types';
 
 const storeWebhookSchema = {
@@ -36,6 +37,30 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
         userId,
         eventId,
       });
+    },
+  );
+
+  const marketplaceRevokeSchema = {
+    body: {
+      type: 'object' as const,
+      required: ['userIds'],
+      properties: {
+        userIds: {
+          type: 'array' as const,
+          items: { type: 'string' as const },
+          minItems: 1,
+        },
+      },
+    },
+  };
+
+  app.post<{ Body: { userIds: string[] } }>(
+    '/webhooks/marketplace/revoke',
+    { schema: marketplaceRevokeSchema },
+    async (request, reply) => {
+      const { userIds } = request.body;
+      const result = await revokeMarketplaceEntitlements(userIds);
+      return reply.status(200).send(result);
     },
   );
 }
