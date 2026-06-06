@@ -1,10 +1,8 @@
 import { getDb } from '../db';
+import { storeEvents } from '../db/schema';
 import { StoreEvent, StoreEventType, EntitlementSource } from '../types';
 import { getEntitlementForUpdate, upsertEntitlement } from './entitlement';
-import {
-  scheduleExpirationNotification,
-  clearPendingNotifications,
-} from './notification';
+import { scheduleExpirationNotification, clearPendingNotifications } from './notification';
 import { logStateTransition, buildNextState } from './audit';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
@@ -33,45 +31,40 @@ function computeStateTransition(event: StoreEvent): {
     case StoreEventType.BILLING_ISSUE:
       return { active: true, reason: 'BILLING_ISSUE' };
     case StoreEventType.EXPIRATION:
-      return {
-        active: false,
-        reason: 'EXPIRATION',
-        expiresAt: new Date(event.eventTimeMs),
-      };
+      return { active: false, reason: 'EXPIRATION', expiresAt: new Date(event.eventTimeMs) };
   }
 }
 
-export async function processStoreEvent(
-  event: StoreEvent,
-): Promise<ProcessResult> {
+export async function processStoreEvent(event: StoreEvent): Promise<ProcessResult> {
   const db = getDb();
 
-  return db.transaction(async (trx) => {
-    // Step 1: Idempotency — attempt to record the event
-    try {
-      await trx('store_events').insert({
-        event_id: event.eventId,
-        user_id: event.userId,
+  return db.transaction(async (tx) => {
+    // Step 1: Idempotency, empty result means event_id already recorded
+    const inserted = await tx
+      .insert(storeEvents)
+      .values({
+        eventId: event.eventId,
+        userId: event.userId,
         type: event.type,
-        event_time_ms: event.eventTimeMs,
-        product_id: event.productId,
-      });
-    } catch (err: unknown) {
-      if ((err as Record<string, unknown>).code === '23505') {
-        return { status: 'duplicate' as const };
-      }
-      throw err;
+        eventTimeMs: event.eventTimeMs,
+        productId: event.productId,
+      })
+      .onConflictDoNothing()
+      .returning({ eventId: storeEvents.eventId });
+
+    if (inserted.length === 0) {
+      return { status: 'duplicate' as const };
     }
 
-    // Step 2: Lock current entitlement row (if exists)
-    const current = await getEntitlementForUpdate(event.userId, trx);
+    // Step 2: Lock current entitlement row
+    const current = await getEntitlementForUpdate(event.userId, tx);
 
     // Step 3: Out-of-order check
     if (current && event.eventTimeMs <= current.lastEventTimeMs) {
       return { status: 'ignored' as const, reason: 'out_of_order' };
     }
 
-    // Step 4: Source precedence: only INITIAL_PURCHASE can override another channel
+    // Step 4: Source precedence
     if (
       current &&
       current.source !== EntitlementSource.STORE &&
@@ -83,6 +76,11 @@ export async function processStoreEvent(
 
     // Step 5: Compute new state
     const transition = computeStateTransition(event);
+
+    // Step 5.5: CANCELLATION/BILLING_ISSUE require an existing period
+    if (!('expiresAt' in transition) && transition.active && !current?.expiresAt) {
+      return { status: 'ignored' as const, reason: 'no_active_period' };
+    }
 
     // Step 6: Build update payload
     const updates: {
@@ -103,34 +101,32 @@ export async function processStoreEvent(
     }
 
     // Step 7: Persist
-    await upsertEntitlement(event.userId, updates, trx);
+    await upsertEntitlement(event.userId, updates, tx);
 
-    // Step 8: Audit log
+    // Step 8: Audit log for CANCELLATION/BILLING_ISSUE expiresAt is unchanged; carry it forward
+    const auditExpiresAt =
+      'expiresAt' in updates ? updates.expiresAt : (current?.expiresAt ?? null);
     await logStateTransition(
       event.userId,
       event.eventId,
       EntitlementSource.STORE,
       current,
-      buildNextState(updates),
-      trx,
+      buildNextState({ ...updates, expiresAt: auditExpiresAt }),
+      tx,
     );
 
-    // Step 9: Notification handling (within same transaction)
+    // Step 9: Notification handling
     const extendsExpiry =
       event.type === StoreEventType.RENEWAL ||
       event.type === StoreEventType.UN_CANCELLATION ||
       event.type === StoreEventType.INITIAL_PURCHASE;
 
     if (extendsExpiry) {
-      await clearPendingNotifications(event.userId, trx);
+      await clearPendingNotifications(event.userId, tx);
     }
 
     if (transition.active && transition.expiresAt) {
-      await scheduleExpirationNotification(
-        event.userId,
-        transition.expiresAt,
-        trx,
-      );
+      await scheduleExpirationNotification(event.userId, transition.expiresAt, tx);
     }
 
     return { status: 'processed' as const };

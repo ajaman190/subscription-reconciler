@@ -16,7 +16,7 @@ A backend service that acts as the single source of truth for user premium subsc
 docker compose up
 ```
 
-This starts the Fastify service, PostgreSQL, runs migrations, seeds sample data, and kicks off background workers (carrier poller + notification sender).
+This starts the Fastify service, PostgreSQL, runs migrations, and kicks off background workers (carrier poller + notification sender).
 
 - **API:** http://localhost:3000
 - **Health:** http://localhost:3000/health
@@ -25,6 +25,9 @@ This starts the Fastify service, PostgreSQL, runs migrations, seeds sample data,
 ### Running Tests
 
 ```bash
+# Copy env file (only needed once: jest reads it via dotenv/config)
+cp .env.example .env
+
 # Start Postgres (if not already running)
 docker compose up -d postgres
 
@@ -71,15 +74,15 @@ Here's the brief of the key decisions:
 | `for_expires_at` in notification unique constraint | `UNIQUE(user_id, type)` | Allows re-notification after renewal (different expiration period) while preventing duplicates within the same period |
 | Keep `source=MARKETPLACE` on revoke | Set `source=NONE` | Preserves entitlement origin: the read endpoint still shows where the subscription came from |
 | Fastify over Express | Express is more widely known | Built-in JSON Schema validation, structured logging via Pino, better TypeScript support |
-| Knex over raw SQL | Raw `pg` client | Migration management + query builder, while still using raw queries for `SKIP LOCKED` patterns |
+| Drizzle ORM over raw SQL | Raw `pg` client | Type-safe query builder + migration management via `drizzle-kit`, with `sql\`\`` escape hatch for `SKIP LOCKED` patterns that the query builder doesn't express |
 
 ## What I'd Change With Another Week
 
 1. **Structured logging**: request IDs and correlation across the webhook > entitlement > notification flow, so you can trace a single event end to end
-2. **Graceful shutdown**: handle SIGTERM, drain in-flight requests, stop workers cleanly before the process exits
-3. **Prometheus metrics**: webhook processing time, carrier poll duration, notification queue depth
-4. **Dead letter queue** for notifications that repeatedly fail the sanity check instead of silently skipping them
-5. **Event sourcing**: derive entitlement state entirely from the event log rather than maintaining mutable state
+2. **Prometheus metrics**: webhook processing time, carrier poll duration, notification queue depth
+3. **Dead letter queue** for notifications that repeatedly fail the sanity check instead of silently skipping them
+4. **Event sourcing**: derive entitlement state entirely from the event log rather than maintaining mutable state
+5. **Marketplace grant endpoint**: there is currently no inbound mechanism to grant marketplace entitlements, they can only be seeded or inserted manually; a `POST /webhooks/marketplace/grant` would close that gap
 
 ## Project Structure
 
@@ -88,8 +91,11 @@ src/
 ├── index.ts                    # Entry point: starts server + background workers
 ├── app.ts                      # Fastify app, plugin registration, route mounting
 ├── config.ts                   # Environment configuration
-├── db.ts                       # Knex connection with BIGINT type parser
+├── migrate.ts                  # Runs Drizzle migrations at startup
 ├── types.ts                    # TypeScript enums and interfaces
+├── db/
+│   ├── index.ts                # Drizzle client singleton (getDb / setDb / destroyDb)
+│   └── schema.ts               # Table definitions (single source of truth for types)
 ├── routes/
 │   ├── webhooks.ts             # POST /webhooks/store, POST /webhooks/marketplace/revoke
 │   ├── users.ts                # GET /users/:id/entitlement, GET /users/:id/timeline
@@ -108,11 +114,11 @@ src/
 
 ## Testing
 
-74 tests across 6 test suites, all running against a real PostgreSQL database (no mocking):
+76 tests across 6 test suites, all running against a real PostgreSQL database (no mocking):
 
 | Suite | Tests | Covers |
 |-------|-------|--------|
-| Store webhook | 20 | Idempotency, out-of-order, source precedence, state machine, full lifecycle, validation |
+| Store webhook | 22 | Idempotency, out-of-order, source precedence, state machine, full lifecycle, validation |
 | Carrier polling | 14 | Active/inactive/error, SKIP LOCKED concurrency, source guard race condition, mock endpoint |
 | Marketplace revoke | 9 | Source isolation, mixed batches, non-existent users, validation |
 | Entitlement read | 6 | Response shape, unknown users, ISO timestamps, post-webhook state |

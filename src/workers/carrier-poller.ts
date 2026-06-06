@@ -1,9 +1,9 @@
+import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { getDb } from '../db';
+import { entitlements } from '../db/schema';
+import { EntitlementSource } from '../types';
 import { config } from '../config';
-import {
-  pollCarrierForUser,
-  processCarrierPollResult,
-} from '../services/carrier';
+import { pollCarrierForUser, processCarrierPollResult } from '../services/carrier';
 
 export type PollFn = (
   userId: string,
@@ -26,25 +26,29 @@ export async function runCarrierPollingCycle(
   const db = getDb();
 
   // Phase 1: Claim a batch of due CARRIER users (fast transaction)
-  const claimed: string[] = await db.transaction(async (trx) => {
-    const rows = await trx.raw(
-      `SELECT user_id FROM entitlements
-       WHERE source = 'CARRIER'
-         AND (carrier_last_polled_at IS NULL
-              OR carrier_last_polled_at < NOW() - INTERVAL '5 minutes')
-       LIMIT ?
-       FOR UPDATE SKIP LOCKED`,
-      [config.carrierPollBatchSize],
-    );
+  const claimed = await db.transaction(async (tx) => {
+    const rows = await tx
+      .select({ userId: entitlements.userId })
+      .from(entitlements)
+      .where(
+        and(
+          eq(entitlements.source, EntitlementSource.CARRIER),
+          or(
+            isNull(entitlements.carrierLastPolledAt),
+            lt(entitlements.carrierLastPolledAt, sql`now() - interval '5 minutes'`),
+          ),
+        ),
+      )
+      .limit(config.carrierPollBatchSize)
+      .for('update', { skipLocked: true });
 
-    const userIds: string[] = rows.rows.map(
-      (r: Record<string, unknown>) => r.user_id as string,
-    );
+    const userIds = rows.map((r) => r.userId);
 
     if (userIds.length > 0) {
-      await trx('entitlements')
-        .whereIn('user_id', userIds)
-        .update({ carrier_last_polled_at: new Date() });
+      await tx
+        .update(entitlements)
+        .set({ carrierLastPolledAt: new Date() })
+        .where(inArray(entitlements.userId, userIds));
     }
 
     return userIds;
@@ -66,7 +70,7 @@ export async function runCarrierPollingCycle(
     },
   );
 
-  // Phase 3: Record results (fast transactions, with source guard)
+  // Phase 3: Record results (per-user transactions with source guard)
   let polled = 0;
   let skipped = 0;
 
@@ -75,7 +79,9 @@ export async function runCarrierPollingCycle(
       skipped++;
       continue;
     }
-    await processCarrierPollResult(userId, status);
+    await db.transaction(async (tx) => {
+      await processCarrierPollResult(userId, status, tx);
+    });
     polled++;
   }
 

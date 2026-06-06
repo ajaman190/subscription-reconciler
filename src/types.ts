@@ -22,43 +22,10 @@ export interface StoreEvent {
   productId: string;
 }
 
-export interface Entitlement {
-  userId: string;
-  active: boolean;
-  source: EntitlementSource;
-  expiresAt: Date | null;
-  lastChangedAt: Date;
-  reason: string | null;
-  lastEventTimeMs: number;
-  carrierLastPolledAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
 export interface EntitlementResponse {
   active: boolean;
   source: EntitlementSource;
   expiresAt: string | null;
   lastChangedAt: string | null;
   reason: string | null;
-}
-
-export interface Notification {
-  id: number;
-  userId: string;
-  type: string;
-  scheduledFor: Date;
-  sentAt: Date | null;
-  forExpiresAt: Date;
-  createdAt: Date;
-}
-
-export interface AuditLogEntry {
-  id: number;
-  userId: string;
-  eventId: string | null;
-  source: EntitlementSource;
-  previousState: Record<string, unknown> | null;
-  nextState: Record<string, unknown>;
-  createdAt: Date;
 }

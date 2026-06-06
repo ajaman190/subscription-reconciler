@@ -1,7 +1,8 @@
 import { buildApp } from './app';
 import { config } from './config';
-import { startCarrierPoller } from './workers/carrier-poller';
-import { startNotificationWorkers } from './workers/notification-sender';
+import { destroyDb } from './db';
+import { startCarrierPoller, stopCarrierPoller } from './workers/carrier-poller';
+import { startNotificationWorkers, stopNotificationWorkers } from './workers/notification-sender';
 
 async function main() {
   const app = buildApp();
@@ -10,6 +11,18 @@ async function main() {
 
   startCarrierPoller();
   startNotificationWorkers();
+
+  async function shutdown(signal: string) {
+    app.log.info(`Received ${signal}, shutting down gracefully`);
+    stopCarrierPoller();
+    stopNotificationWorkers();
+    await app.close();
+    await destroyDb();
+    process.exit(0);
+  }
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT',  () => shutdown('SIGINT'));
 }
 
 main();

@@ -1,13 +1,6 @@
-import { Knex } from 'knex';
-import { getDb } from '../db';
-import { Entitlement, EntitlementSource } from '../types';
-
-interface StateSnapshot {
-  active: boolean;
-  source: string;
-  reason: string | null;
-  expiresAt: string | null;
-}
+import { getDb, type DbOrTx } from '../db';
+import { auditLog, type Entitlement, type StateSnapshot } from '../db/schema';
+import { EntitlementSource } from '../types';
 
 function snapshotFromEntitlement(ent: Entitlement): StateSnapshot {
   return {
@@ -38,17 +31,13 @@ export async function logStateTransition(
   source: EntitlementSource,
   previousState: Entitlement | null,
   nextState: StateSnapshot,
-  trx?: Knex.Transaction,
+  db: DbOrTx = getDb(),
 ): Promise<void> {
-  const db = trx || getDb();
-
-  await db('audit_log').insert({
-    user_id: userId,
-    event_id: eventId,
+  await db.insert(auditLog).values({
+    userId,
+    eventId,
     source,
-    previous_state: previousState
-      ? JSON.stringify(snapshotFromEntitlement(previousState))
-      : null,
-    next_state: JSON.stringify(nextState),
+    previousState: previousState ? snapshotFromEntitlement(previousState) : null,
+    nextState,
   });
 }

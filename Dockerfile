@@ -3,20 +3,15 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 COPY tsconfig.json ./
-COPY knexfile.ts ./
 COPY src ./src
-COPY migrations ./migrations
-COPY seeds ./seeds
+COPY drizzle ./drizzle
 RUN npm run build
 
 FROM node:20-alpine
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
+RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
-COPY --from=build /app/migrations ./migrations
-COPY --from=build /app/seeds ./seeds
-COPY knexfile.ts ./
-COPY tsconfig.json ./
+COPY drizzle ./drizzle
 EXPOSE 3000
 CMD ["node", "dist/index.js"]

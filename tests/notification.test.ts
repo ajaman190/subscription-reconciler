@@ -5,6 +5,9 @@ import {
   getTestApp,
   getTestDb,
   createEntitlement,
+  entitlements,
+  notifications,
+  eq,
 } from './helpers';
 import {
   scheduleExpirationNotification,
@@ -31,9 +34,10 @@ function hoursFromNow(hours: number): Date {
 
 async function getNotifications(userId?: string) {
   const db = getTestDb();
-  const query = db('notifications');
-  if (userId) query.where('user_id', userId);
-  return query.select('*');
+  if (userId) {
+    return db.select().from(notifications).where(eq(notifications.userId, userId));
+  }
+  return db.select().from(notifications);
 }
 
 // --- Scheduling ---
@@ -47,8 +51,8 @@ describe('scheduleExpirationNotification', () => {
     const notifs = await getNotifications('u_42');
     expect(notifs).toHaveLength(1);
     expect(notifs[0].type).toBe('PREMIUM_EXPIRES_SOON');
-    expect(notifs[0].sent_at).toBeNull();
-    expect(new Date(notifs[0].for_expires_at).getTime()).toBe(
+    expect(notifs[0].sentAt).toBeNull();
+    expect(new Date(notifs[0].forExpiresAt!).getTime()).toBe(
       expiresAt.getTime(),
     );
   });
@@ -110,12 +114,12 @@ describe('clearPendingNotifications', () => {
 
   it('does not delete already-sent notifications', async () => {
     const db = getTestDb();
-    await db('notifications').insert({
-      user_id: 'u_42',
+    await db.insert(notifications).values({
+      userId: 'u_42',
       type: 'PREMIUM_EXPIRES_SOON',
-      scheduled_for: new Date(),
-      for_expires_at: hoursFromNow(12),
-      sent_at: new Date(),
+      scheduledFor: new Date(),
+      forExpiresAt: hoursFromNow(12),
+      sentAt: new Date(),
     });
 
     const deleted = await clearPendingNotifications('u_42');
@@ -154,7 +158,7 @@ describe('sendDueNotifications', () => {
 
     expect(sent).toBe(1);
     const notifs = await getNotifications('u_42');
-    expect(notifs[0].sent_at).not.toBeNull();
+    expect(notifs[0].sentAt).not.toBeNull();
   });
 
   it('skips notifications scheduled in the future', async () => {
@@ -165,18 +169,18 @@ describe('sendDueNotifications', () => {
       source: 'STORE',
       expires_at: hoursFromNow(12),
     });
-    await db('notifications').insert({
-      user_id: 'u_42',
+    await db.insert(notifications).values({
+      userId: 'u_42',
       type: 'PREMIUM_EXPIRES_SOON',
-      scheduled_for: hoursFromNow(2),
-      for_expires_at: hoursFromNow(12),
+      scheduledFor: hoursFromNow(2),
+      forExpiresAt: hoursFromNow(12),
     });
 
     const sent = await sendDueNotifications();
 
     expect(sent).toBe(0);
     const notifs = await getNotifications('u_42');
-    expect(notifs[0].sent_at).toBeNull();
+    expect(notifs[0].sentAt).toBeNull();
   });
 
   it('sanity check: skips if entitlement was renewed (expiresAt now far out)', async () => {
@@ -191,15 +195,16 @@ describe('sendDueNotifications', () => {
     await scheduleExpirationNotification('u_42', oldExpiry);
 
     // Simulate renewal: push expiresAt 30 days out
-    await getTestDb()('entitlements')
-      .where('user_id', 'u_42')
-      .update({ expires_at: hoursFromNow(30 * 24) });
+    await getTestDb()
+      .update(entitlements)
+      .set({ expiresAt: hoursFromNow(30 * 24) })
+      .where(eq(entitlements.userId, 'u_42'));
 
     const sent = await sendDueNotifications();
 
     expect(sent).toBe(0);
     const notifs = await getNotifications('u_42');
-    expect(notifs[0].sent_at).toBeNull();
+    expect(notifs[0].sentAt).toBeNull();
   });
 
   it('sanity check: skips if entitlement is no longer active', async () => {
@@ -212,9 +217,10 @@ describe('sendDueNotifications', () => {
     await scheduleExpirationNotification('u_42', hoursFromNow(12));
 
     // Simulate expiration
-    await getTestDb()('entitlements')
-      .where('user_id', 'u_42')
-      .update({ active: false });
+    await getTestDb()
+      .update(entitlements)
+      .set({ active: false })
+      .where(eq(entitlements.userId, 'u_42'));
 
     const sent = await sendDueNotifications();
 
@@ -243,7 +249,7 @@ describe('concurrent sender safety', () => {
     expect(sent1 + sent2).toBe(1);
 
     const notifs = await getNotifications('u_42');
-    expect(notifs[0].sent_at).not.toBeNull();
+    expect(notifs[0].sentAt).not.toBeNull();
   });
 });
 

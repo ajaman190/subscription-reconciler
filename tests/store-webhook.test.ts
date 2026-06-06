@@ -5,6 +5,10 @@ import {
   getTestApp,
   getTestDb,
   createEntitlement,
+  entitlements,
+  storeEvents,
+  eq,
+  rawSql,
 } from './helpers';
 
 beforeAll(async () => {
@@ -39,12 +43,12 @@ async function postStoreWebhook(payload: Record<string, unknown>) {
 }
 
 async function getEntitlementRow(userId: string) {
-  return getTestDb()('entitlements').where('user_id', userId).first();
+  return getTestDb().select().from(entitlements).where(eq(entitlements.userId, userId)).limit(1).then(r => r[0]);
 }
 
 async function getStoreEventCount() {
-  const result = await getTestDb()('store_events').count('* as count');
-  return parseInt(result[0].count as string, 10);
+  const result = await getTestDb().select({ count: rawSql`count(*)` }).from(storeEvents);
+  return Number(result[0].count);
 }
 
 // --- Happy Path ---
@@ -60,8 +64,8 @@ describe('happy path', () => {
     expect(ent.active).toBe(true);
     expect(ent.source).toBe('STORE');
     expect(ent.reason).toBe('INITIAL_PURCHASE');
-    expect(ent.last_event_time_ms).toBe(1716700000000);
-    expect(ent.expires_at).not.toBeNull();
+    expect(ent.lastEventTimeMs).toBe(1716700000000);
+    expect(ent.expiresAt).not.toBeNull();
   });
 
   it('sets expiresAt to approximately 30 days from eventTimeMs', async () => {
@@ -70,7 +74,7 @@ describe('happy path', () => {
 
     const ent = await getEntitlementRow('u_42');
     const expectedExpiry = eventTimeMs + 30 * 24 * 60 * 60 * 1000;
-    expect(new Date(ent.expires_at).getTime()).toBe(expectedExpiry);
+    expect(new Date(ent.expiresAt!).getTime()).toBe(expectedExpiry);
   });
 });
 
@@ -93,7 +97,7 @@ describe('idempotency', () => {
     const entAfter = await getEntitlementRow('u_42');
 
     expect(entAfter.reason).toBe(entBefore.reason);
-    expect(entAfter.last_event_time_ms).toBe(entBefore.last_event_time_ms);
+    expect(entAfter.lastEventTimeMs).toBe(entBefore.lastEventTimeMs);
   });
 
   it('records only one store_events row for duplicate', async () => {
@@ -120,7 +124,7 @@ describe('out-of-order events', () => {
 
     const ent = await getEntitlementRow('u_42');
     expect(ent.reason).toBe('RENEWAL');
-    expect(ent.last_event_time_ms).toBe(2000000000000);
+    expect(ent.lastEventTimeMs).toBe(2000000000000);
   });
 
   it('records the out-of-order event in store_events for audit', async () => {
@@ -227,7 +231,7 @@ describe('state machine', () => {
     expect(ent.active).toBe(true);
     expect(ent.reason).toBe('RENEWAL');
     const expectedExpiry = renewalTime + 30 * 24 * 60 * 60 * 1000;
-    expect(new Date(ent.expires_at).getTime()).toBe(expectedExpiry);
+    expect(new Date(ent.expiresAt!).getTime()).toBe(expectedExpiry);
   });
 
   it('CANCELLATION preserves expiresAt and keeps user active', async () => {
@@ -247,8 +251,8 @@ describe('state machine', () => {
     const entAfter = await getEntitlementRow('u_42');
     expect(entAfter.active).toBe(true);
     expect(entAfter.reason).toBe('CANCELLATION');
-    expect(new Date(entAfter.expires_at).getTime()).toBe(
-      new Date(entBefore.expires_at).getTime(),
+    expect(new Date(entAfter.expiresAt!).getTime()).toBe(
+      new Date(entBefore.expiresAt!).getTime(),
     );
   });
 
@@ -269,8 +273,8 @@ describe('state machine', () => {
     const entAfter = await getEntitlementRow('u_42');
     expect(entAfter.active).toBe(true);
     expect(entAfter.reason).toBe('BILLING_ISSUE');
-    expect(new Date(entAfter.expires_at).getTime()).toBe(
-      new Date(entBefore.expires_at).getTime(),
+    expect(new Date(entAfter.expiresAt!).getTime()).toBe(
+      new Date(entBefore.expiresAt!).getTime(),
     );
   });
 
@@ -317,7 +321,29 @@ describe('state machine', () => {
     expect(ent.active).toBe(true);
     expect(ent.reason).toBe('UN_CANCELLATION');
     const expectedExpiry = uncancelTime + 30 * 24 * 60 * 60 * 1000;
-    expect(new Date(ent.expires_at).getTime()).toBe(expectedExpiry);
+    expect(new Date(ent.expiresAt!).getTime()).toBe(expectedExpiry);
+  });
+
+  it('CANCELLATION as first event is ignored when user has no active period', async () => {
+    const res = await postStoreWebhook(
+      storePayload({ type: 'CANCELLATION', eventTimeMs: 1716700000000 }),
+    );
+
+    expect(res.json().status).toBe('ignored');
+    expect(res.json().reason).toBe('no_active_period');
+
+    // No entitlement row should be created
+    const ent = await getEntitlementRow('u_42');
+    expect(ent).toBeUndefined();
+  });
+
+  it('BILLING_ISSUE as first event is ignored when user has no active period', async () => {
+    const res = await postStoreWebhook(
+      storePayload({ type: 'BILLING_ISSUE', eventTimeMs: 1716700000000 }),
+    );
+
+    expect(res.json().status).toBe('ignored');
+    expect(res.json().reason).toBe('no_active_period');
   });
 });
 

@@ -23,11 +23,17 @@ services:
       DATABASE_URL: postgres://reconciler:reconciler@postgres:5432/reconciler
       NODE_ENV: production
       PORT: 3000
-      CARRIER_BASE_URL: http://localhost:3000
+      CARRIER_BASE_URL: http://app:3000
     depends_on:
       postgres:
         condition: service_healthy
-    command: sh -c "npx knex migrate:latest && npx knex seed:run && node dist/index.js"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    command: sh -c "node dist/migrate.js && node dist/index.js"
 
 volumes:
   pgdata:

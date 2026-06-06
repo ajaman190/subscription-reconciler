@@ -1,40 +1,31 @@
-import { Knex } from 'knex';
-import { getDb } from '../db';
-import { Entitlement, EntitlementSource } from '../types';
-
-function mapRow(row: Record<string, unknown>): Entitlement {
-  return {
-    userId: row.user_id as string,
-    active: row.active as boolean,
-    source: row.source as EntitlementSource,
-    expiresAt: row.expires_at as Date | null,
-    lastChangedAt: row.last_changed_at as Date,
-    reason: row.reason as string | null,
-    lastEventTimeMs: row.last_event_time_ms as number,
-    carrierLastPolledAt: row.carrier_last_polled_at as Date | null,
-    createdAt: row.created_at as Date,
-    updatedAt: row.updated_at as Date,
-  };
-}
+import { eq } from 'drizzle-orm';
+import { getDb, type DbOrTx } from '../db';
+import { entitlements, type Entitlement } from '../db/schema';
+import { EntitlementSource } from '../types';
 
 export async function getEntitlement(
   userId: string,
-  trx?: Knex.Transaction,
+  db: DbOrTx = getDb(),
 ): Promise<Entitlement | null> {
-  const db = trx || getDb();
-  const row = await db('entitlements').where('user_id', userId).first();
-  return row ? mapRow(row) : null;
+  const rows = await db
+    .select()
+    .from(entitlements)
+    .where(eq(entitlements.userId, userId))
+    .limit(1);
+  return rows[0] ?? null;
 }
 
 export async function getEntitlementForUpdate(
   userId: string,
-  trx: Knex.Transaction,
+  db: DbOrTx = getDb(),
 ): Promise<Entitlement | null> {
-  const row = await trx('entitlements')
-    .where('user_id', userId)
-    .forUpdate()
-    .first();
-  return row ? mapRow(row) : null;
+  const rows = await db
+    .select()
+    .from(entitlements)
+    .where(eq(entitlements.userId, userId))
+    .for('update')
+    .limit(1);
+  return rows[0] ?? null;
 }
 
 export async function upsertEntitlement(
@@ -47,42 +38,43 @@ export async function upsertEntitlement(
     lastEventTimeMs?: number;
     carrierLastPolledAt?: Date;
   },
-  trx?: Knex.Transaction,
+  db: DbOrTx = getDb(),
 ): Promise<void> {
-  const db = trx || getDb();
   const now = new Date();
 
-  const mergeFields: Record<string, unknown> = { updated_at: now };
-
-  if (updates.active !== undefined) mergeFields.active = updates.active;
-  if (updates.source !== undefined) mergeFields.source = updates.source;
-  if ('expiresAt' in updates) mergeFields.expires_at = updates.expiresAt;
-  if (updates.reason !== undefined) mergeFields.reason = updates.reason;
-  if (updates.lastEventTimeMs !== undefined)
-    mergeFields.last_event_time_ms = updates.lastEventTimeMs;
-  if (updates.carrierLastPolledAt !== undefined)
-    mergeFields.carrier_last_polled_at = updates.carrierLastPolledAt;
-
-  if (
+  const isStateChange =
     updates.active !== undefined ||
     updates.source !== undefined ||
-    updates.reason !== undefined
-  ) {
-    mergeFields.last_changed_at = now;
-  }
+    updates.reason !== undefined;
 
-  await db('entitlements')
-    .insert({
-      user_id: userId,
+  const conflictSet = {
+    updatedAt: now,
+    ...(isStateChange && { lastChangedAt: now }),
+    ...(updates.active !== undefined && { active: updates.active }),
+    ...(updates.source !== undefined && { source: updates.source }),
+    ...('expiresAt' in updates && { expiresAt: updates.expiresAt }),
+    ...(updates.reason !== undefined && { reason: updates.reason }),
+    ...(updates.lastEventTimeMs !== undefined && { lastEventTimeMs: updates.lastEventTimeMs }),
+    ...(updates.carrierLastPolledAt !== undefined && {
+      carrierLastPolledAt: updates.carrierLastPolledAt,
+    }),
+  };
+
+  await db
+    .insert(entitlements)
+    .values({
+      userId,
       active: updates.active ?? false,
       source: updates.source ?? EntitlementSource.NONE,
-      expires_at: updates.expiresAt ?? null,
+      expiresAt: updates.expiresAt ?? null,
       reason: updates.reason ?? null,
-      last_event_time_ms: updates.lastEventTimeMs ?? 0,
-      last_changed_at: now,
-      created_at: now,
-      updated_at: now,
+      lastEventTimeMs: updates.lastEventTimeMs ?? 0,
+      lastChangedAt: now,
+      createdAt: now,
+      updatedAt: now,
     })
-    .onConflict('user_id')
-    .merge(mergeFields);
+    .onConflictDoUpdate({
+      target: entitlements.userId,
+      set: conflictSet,
+    });
 }

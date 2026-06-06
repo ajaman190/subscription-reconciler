@@ -5,6 +5,8 @@ import {
   getTestApp,
   getTestDb,
   createEntitlement,
+  entitlements,
+  eq,
 } from './helpers';
 
 beforeAll(async () => {
@@ -49,12 +51,12 @@ describe('marketplace revocation', () => {
     expect(body.revoked.sort()).toEqual(['u_m1', 'u_m2']);
     expect(body.skipped).toEqual([]);
 
-    const ent1 = await getTestDb()('entitlements').where('user_id', 'u_m1').first();
+    const ent1 = await getTestDb().select().from(entitlements).where(eq(entitlements.userId, 'u_m1')).limit(1).then(r => r[0]);
     expect(ent1.active).toBe(false);
     expect(ent1.source).toBe('MARKETPLACE');
     expect(ent1.reason).toBe('MARKETPLACE_REVOKED');
 
-    const ent2 = await getTestDb()('entitlements').where('user_id', 'u_m2').first();
+    const ent2 = await getTestDb().select().from(entitlements).where(eq(entitlements.userId, 'u_m2')).limit(1).then(r => r[0]);
     expect(ent2.active).toBe(false);
   });
 
@@ -69,8 +71,14 @@ describe('marketplace revocation', () => {
     const res = await postMarketplaceRevoke({ userIds: ['u_m1'] });
     const body = res.json();
 
-    // Already inactive with source=MARKETPLACE, UPDATE still matches
     expect(res.statusCode).toBe(200);
+    // Already-inactive MARKETPLACE user is still processed (UPDATE matches source=MARKETPLACE)
+    expect(body.revoked).toContain('u_m1');
+    expect(body.skipped).not.toContain('u_m1');
+
+    const ent = await getTestDb().select().from(entitlements).where(eq(entitlements.userId, 'u_m1')).limit(1).then(r => r[0]);
+    expect(ent.active).toBe(false);
+    expect(ent.reason).toBe('MARKETPLACE_REVOKED');
   });
 });
 
@@ -91,7 +99,7 @@ describe('source isolation', () => {
     expect(body.revoked).toEqual([]);
     expect(body.skipped).toEqual(['u_store']);
 
-    const ent = await getTestDb()('entitlements').where('user_id', 'u_store').first();
+    const ent = await getTestDb().select().from(entitlements).where(eq(entitlements.userId, 'u_store')).limit(1).then(r => r[0]);
     expect(ent.active).toBe(true);
     expect(ent.source).toBe('STORE');
   });
@@ -110,7 +118,7 @@ describe('source isolation', () => {
     expect(body.revoked).toEqual([]);
     expect(body.skipped).toEqual(['u_carrier']);
 
-    const ent = await getTestDb()('entitlements').where('user_id', 'u_carrier').first();
+    const ent = await getTestDb().select().from(entitlements).where(eq(entitlements.userId, 'u_carrier')).limit(1).then(r => r[0]);
     expect(ent.active).toBe(true);
     expect(ent.source).toBe('CARRIER');
   });

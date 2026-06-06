@@ -10,16 +10,16 @@ One row per user. This is the canonical state. every read and every mutation goe
 
 ```sql
 CREATE TABLE entitlements (
-  user_id         VARCHAR(255) PRIMARY KEY,
-  active          BOOLEAN      NOT NULL DEFAULT false,
-  source          VARCHAR(50)  NOT NULL DEFAULT 'NONE',
-  expires_at      TIMESTAMPTZ,
-  last_changed_at TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-  reason          VARCHAR(50),
-  last_event_time_ms BIGINT    DEFAULT 0,
+  user_id                TEXT        PRIMARY KEY,
+  active                 BOOLEAN     NOT NULL DEFAULT false,
+  source                 TEXT        NOT NULL DEFAULT 'NONE',
+  expires_at             TIMESTAMPTZ,
+  last_changed_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  reason                 TEXT,
+  last_event_time_ms     BIGINT      NOT NULL DEFAULT 0,
   carrier_last_polled_at TIMESTAMPTZ,
-  created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-  updated_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+  created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ```
 
@@ -62,12 +62,12 @@ Every store webhook that hits the service gets recorded here, regardless of whet
 
 ```sql
 CREATE TABLE store_events (
-  event_id     VARCHAR(255) PRIMARY KEY,
-  user_id      VARCHAR(255) NOT NULL,
-  type         VARCHAR(50)  NOT NULL,
+  event_id      TEXT        PRIMARY KEY,
+  user_id       TEXT        NOT NULL,
+  type          TEXT        NOT NULL,
   event_time_ms BIGINT      NOT NULL,
-  product_id   VARCHAR(255),
-  processed_at TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+  product_id    TEXT,
+  processed_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ```
 
@@ -96,13 +96,13 @@ Each row represents a scheduled "your premium expires soon" notification.
 
 ```sql
 CREATE TABLE notifications (
-  id             SERIAL       PRIMARY KEY,
-  user_id        VARCHAR(255) NOT NULL,
-  type           VARCHAR(50)  NOT NULL DEFAULT 'PREMIUM_EXPIRES_SOON',
-  scheduled_for  TIMESTAMPTZ  NOT NULL,
+  id             SERIAL      PRIMARY KEY,
+  user_id        TEXT        NOT NULL,
+  type           TEXT        NOT NULL DEFAULT 'PREMIUM_EXPIRES_SOON',
+  scheduled_for  TIMESTAMPTZ NOT NULL,
   sent_at        TIMESTAMPTZ,
-  for_expires_at TIMESTAMPTZ  NOT NULL,
-  created_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+  for_expires_at TIMESTAMPTZ NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ```
 
@@ -140,13 +140,13 @@ Captures every entitlement state transition so we can reconstruct a user's subsc
 
 ```sql
 CREATE TABLE audit_log (
-  id              SERIAL       PRIMARY KEY,
-  user_id         VARCHAR(255) NOT NULL,
-  event_id        VARCHAR(255),
-  source          VARCHAR(50)  NOT NULL,
-  previous_state  JSONB,
-  next_state      JSONB        NOT NULL,
-  created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+  id             SERIAL      PRIMARY KEY,
+  user_id        TEXT        NOT NULL,
+  event_id       TEXT,
+  source         TEXT        NOT NULL,
+  previous_state JSONB,
+  next_state     JSONB       NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ```
 

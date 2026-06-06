@@ -1,6 +1,8 @@
 import { FastifyInstance } from 'fastify';
-import { getEntitlement } from '../services/entitlement';
+import { asc, eq } from 'drizzle-orm';
 import { getDb } from '../db';
+import { auditLog } from '../db/schema';
+import { getEntitlement } from '../services/entitlement';
 
 export async function userRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string } }>(
@@ -21,9 +23,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       return reply.send({
         active: entitlement.active,
         source: entitlement.source,
-        expiresAt: entitlement.expiresAt
-          ? entitlement.expiresAt.toISOString()
-          : null,
+        expiresAt: entitlement.expiresAt?.toISOString() ?? null,
         lastChangedAt: entitlement.lastChangedAt.toISOString(),
         reason: entitlement.reason,
       });
@@ -33,20 +33,19 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string } }>(
     '/users/:id/timeline',
     async (request, reply) => {
-      const entries = await getDb()('audit_log')
-        .where('user_id', request.params.id)
-        .orderBy('created_at', 'asc')
-        .select('*');
+      const entries = await getDb()
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.userId, request.params.id))
+        .orderBy(asc(auditLog.createdAt));
 
-      const timeline = entries.map(
-        (entry: Record<string, unknown>) => ({
-          timestamp: (entry.created_at as Date).toISOString(),
-          eventId: entry.event_id,
-          source: entry.source,
-          previousState: entry.previous_state,
-          nextState: entry.next_state,
-        }),
-      );
+      const timeline = entries.map((entry) => ({
+        timestamp: entry.createdAt.toISOString(),
+        eventId: entry.eventId,
+        source: entry.source,
+        previousState: entry.previousState,
+        nextState: entry.nextState,
+      }));
 
       return reply.send({ userId: request.params.id, timeline });
     },

@@ -63,7 +63,7 @@ Note: `CANCELLATION` and `BILLING_ISSUE` do not touch `expires_at`. The user alr
 
 ### Handling the chaos
 
-**Idempotency:** Kept `event_id` as the primary key on `store_events`. If the same event arrives twice, the INSERT hits a unique constraint violation. We catch the 23505 error and return `200 OK` with zero side effects.
+**Idempotency:** `event_id` is the primary key on `store_events`. If the same event arrives twice, the INSERT uses `ON CONFLICT DO NOTHING` and returns zero rows. The zero-row result is detected and the handler returns `200 OK` immediately with zero side effects — no error to catch, no state change.
 
 **Out-of-order and late events:** The `entitlements` table tracks `last_event_time_ms`. An incoming event is only applied if its timestamp is strictly greater. If a 3-day-old event shows up after a newer one was already processed, it gets recorded in `store_events` (for audit) but doesn't touch the entitlement.
 

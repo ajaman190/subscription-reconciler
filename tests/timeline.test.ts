@@ -3,7 +3,6 @@ import {
   teardownTestEnvironment,
   cleanDb,
   getTestApp,
-  getTestDb,
   createEntitlement,
 } from './helpers';
 import { processCarrierPollResult } from '../src/services/carrier';

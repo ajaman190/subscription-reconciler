@@ -1,5 +1,6 @@
-import { Knex } from 'knex';
-import { getDb } from '../db';
+import { and, eq } from 'drizzle-orm';
+import { getDb, type DbOrTx } from '../db';
+import { entitlements } from '../db/schema';
 import { EntitlementSource } from '../types';
 import { getEntitlement } from './entitlement';
 import { logStateTransition, buildNextState } from './audit';
@@ -25,42 +26,33 @@ export async function pollCarrierForUser(
 export async function processCarrierPollResult(
   userId: string,
   status: 'active' | 'inactive' | 'api_error',
-  trx?: Knex.Transaction,
+  db: DbOrTx = getDb(),
 ): Promise<number> {
   if (status === 'api_error') return 0;
 
-  const db = trx || getDb();
   const now = new Date();
-
-  const previous = await getEntitlement(userId, trx);
-
+  const previous = await getEntitlement(userId, db);
   const newActive = status === 'active';
   const newReason = status === 'active' ? 'CARRIER_ACTIVE' : 'CARRIER_INACTIVE';
 
-  const updated = await db('entitlements')
-    .where('user_id', userId)
-    .andWhere('source', 'CARRIER')
-    .update({
-      active: newActive,
-      reason: newReason,
-      last_changed_at: now,
-      updated_at: now,
-    });
+  const result = await db
+    .update(entitlements)
+    .set({ active: newActive, reason: newReason, lastChangedAt: now, updatedAt: now })
+    .where(
+      and(eq(entitlements.userId, userId), eq(entitlements.source, EntitlementSource.CARRIER)),
+    )
+    .returning({ userId: entitlements.userId });
 
-  if (updated > 0 && previous) {
+  if (result.length > 0 && previous) {
     await logStateTransition(
       userId,
       null,
       EntitlementSource.CARRIER,
       previous,
-      buildNextState({
-        active: newActive,
-        source: EntitlementSource.CARRIER,
-        reason: newReason,
-      }),
-      trx,
+      buildNextState({ active: newActive, source: EntitlementSource.CARRIER, reason: newReason }),
+      db,
     );
   }
 
-  return updated;
+  return result.length;
 }

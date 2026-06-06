@@ -1,126 +1,146 @@
-import type { Knex } from 'knex';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
+import * as schema from '../src/db/schema';
+import { EntitlementSource, StoreEventType } from '../src/types';
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
-export async function seed(knex: Knex): Promise<void> {
-  await knex('notifications').del();
-  await knex('store_events').del();
-  await knex('entitlements').del();
+async function seed(): Promise<void> {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error('DATABASE_URL must be set');
 
-  const now = new Date();
+  const pool = new Pool({ connectionString: url });
+  const db = drizzle(pool, { schema });
 
-  await knex('entitlements').insert([
-    // STORE users
-    {
-      user_id: 'u_store_active',
-      active: true,
-      source: 'STORE',
-      reason: 'RENEWAL',
-      expires_at: new Date(now.getTime() + 15 * DAY),
-      last_changed_at: new Date(now.getTime() - 2 * DAY),
-      last_event_time_ms: now.getTime() - 2 * DAY,
-      created_at: new Date(now.getTime() - 60 * DAY),
-      updated_at: new Date(now.getTime() - 2 * DAY),
-    },
-    {
-      user_id: 'u_store_expiring',
-      active: true,
-      source: 'STORE',
-      reason: 'INITIAL_PURCHASE',
-      expires_at: new Date(now.getTime() + 12 * HOUR),
-      last_changed_at: new Date(now.getTime() - 29.5 * DAY),
-      last_event_time_ms: now.getTime() - 29.5 * DAY,
-      created_at: new Date(now.getTime() - 30 * DAY),
-      updated_at: new Date(now.getTime() - 29.5 * DAY),
-    },
-    {
-      user_id: 'u_store_cancelled',
-      active: true,
-      source: 'STORE',
-      reason: 'CANCELLATION',
-      expires_at: new Date(now.getTime() + 5 * DAY),
-      last_changed_at: new Date(now.getTime() - 1 * DAY),
-      last_event_time_ms: now.getTime() - 1 * DAY,
-      created_at: new Date(now.getTime() - 25 * DAY),
-      updated_at: new Date(now.getTime() - 1 * DAY),
-    },
-    {
-      user_id: 'u_store_expired',
-      active: false,
-      source: 'STORE',
-      reason: 'EXPIRATION',
-      expires_at: new Date(now.getTime() - 3 * DAY),
-      last_changed_at: new Date(now.getTime() - 3 * DAY),
-      last_event_time_ms: now.getTime() - 3 * DAY,
-      created_at: new Date(now.getTime() - 33 * DAY),
-      updated_at: new Date(now.getTime() - 3 * DAY),
-    },
+  try {
+    await db.delete(schema.storeEvents);
+    await db.delete(schema.notifications);
+    await db.delete(schema.auditLog);
+    await db.delete(schema.entitlements);
 
-    // CARRIER users
-    ...Array.from({ length: 5 }, (_, i) => ({
-      user_id: `u_carrier_${i + 1}`,
-      active: true,
-      source: 'CARRIER',
-      reason: 'CARRIER_ACTIVE',
-      last_changed_at: new Date(now.getTime() - i * HOUR),
-      last_event_time_ms: 0,
-      created_at: new Date(now.getTime() - 90 * DAY),
-      updated_at: new Date(now.getTime() - i * HOUR),
-    })),
+    const now = new Date();
 
-    // MARKETPLACE users
-    {
-      user_id: 'u_marketplace_active',
-      active: true,
-      source: 'MARKETPLACE',
-      reason: 'MARKETPLACE_GRANTED',
-      last_changed_at: new Date(now.getTime() - 10 * DAY),
-      last_event_time_ms: 0,
-      created_at: new Date(now.getTime() - 60 * DAY),
-      updated_at: new Date(now.getTime() - 10 * DAY),
-    },
-    {
-      user_id: 'u_marketplace_revoked',
-      active: false,
-      source: 'MARKETPLACE',
-      reason: 'MARKETPLACE_REVOKED',
-      last_changed_at: new Date(now.getTime() - 2 * DAY),
-      last_event_time_ms: 0,
-      created_at: new Date(now.getTime() - 60 * DAY),
-      updated_at: new Date(now.getTime() - 2 * DAY),
-    },
-  ]);
+    await db.insert(schema.entitlements).values([
+      // STORE users
+      {
+        userId: 'u_store_active',
+        active: true,
+        source: EntitlementSource.STORE,
+        reason: 'RENEWAL',
+        expiresAt: new Date(now.getTime() + 15 * DAY),
+        lastChangedAt: new Date(now.getTime() - 2 * DAY),
+        lastEventTimeMs: now.getTime() - 2 * DAY,
+        createdAt: new Date(now.getTime() - 60 * DAY),
+        updatedAt: new Date(now.getTime() - 2 * DAY),
+      },
+      {
+        userId: 'u_store_expiring',
+        active: true,
+        source: EntitlementSource.STORE,
+        reason: 'INITIAL_PURCHASE',
+        expiresAt: new Date(now.getTime() + 12 * HOUR),
+        lastChangedAt: new Date(now.getTime() - 29.5 * DAY),
+        lastEventTimeMs: now.getTime() - 29.5 * DAY,
+        createdAt: new Date(now.getTime() - 30 * DAY),
+        updatedAt: new Date(now.getTime() - 29.5 * DAY),
+      },
+      {
+        userId: 'u_store_cancelled',
+        active: true,
+        source: EntitlementSource.STORE,
+        reason: 'CANCELLATION',
+        expiresAt: new Date(now.getTime() + 5 * DAY),
+        lastChangedAt: new Date(now.getTime() - 1 * DAY),
+        lastEventTimeMs: now.getTime() - 1 * DAY,
+        createdAt: new Date(now.getTime() - 25 * DAY),
+        updatedAt: new Date(now.getTime() - 1 * DAY),
+      },
+      {
+        userId: 'u_store_expired',
+        active: false,
+        source: EntitlementSource.STORE,
+        reason: 'EXPIRATION',
+        expiresAt: new Date(now.getTime() - 3 * DAY),
+        lastChangedAt: new Date(now.getTime() - 3 * DAY),
+        lastEventTimeMs: now.getTime() - 3 * DAY,
+        createdAt: new Date(now.getTime() - 33 * DAY),
+        updatedAt: new Date(now.getTime() - 3 * DAY),
+      },
 
-  // Sample store events for audit trail
-  await knex('store_events').insert([
-    {
-      event_id: 'evt_seed_001',
-      user_id: 'u_store_active',
-      type: 'INITIAL_PURCHASE',
-      event_time_ms: now.getTime() - 60 * DAY,
-      product_id: 'premium_monthly',
-    },
-    {
-      event_id: 'evt_seed_002',
-      user_id: 'u_store_active',
-      type: 'RENEWAL',
-      event_time_ms: now.getTime() - 2 * DAY,
-      product_id: 'premium_monthly',
-    },
-    {
-      event_id: 'evt_seed_003',
-      user_id: 'u_store_expiring',
-      type: 'INITIAL_PURCHASE',
-      event_time_ms: now.getTime() - 29.5 * DAY,
-      product_id: 'premium_monthly',
-    },
-    {
-      event_id: 'evt_seed_004',
-      user_id: 'u_store_cancelled',
-      type: 'CANCELLATION',
-      event_time_ms: now.getTime() - 1 * DAY,
-      product_id: 'premium_monthly',
-    },
-  ]);
+      // CARRIER users
+      ...Array.from({ length: 5 }, (_, i) => ({
+        userId: `u_carrier_${i + 1}`,
+        active: true,
+        source: EntitlementSource.CARRIER,
+        reason: 'CARRIER_ACTIVE',
+        lastChangedAt: new Date(now.getTime() - i * HOUR),
+        lastEventTimeMs: 0,
+        createdAt: new Date(now.getTime() - 90 * DAY),
+        updatedAt: new Date(now.getTime() - i * HOUR),
+      })),
+
+      // MARKETPLACE users
+      {
+        userId: 'u_marketplace_active',
+        active: true,
+        source: EntitlementSource.MARKETPLACE,
+        reason: 'MARKETPLACE_GRANTED',
+        lastChangedAt: new Date(now.getTime() - 10 * DAY),
+        lastEventTimeMs: 0,
+        createdAt: new Date(now.getTime() - 60 * DAY),
+        updatedAt: new Date(now.getTime() - 10 * DAY),
+      },
+      {
+        userId: 'u_marketplace_revoked',
+        active: false,
+        source: EntitlementSource.MARKETPLACE,
+        reason: 'MARKETPLACE_REVOKED',
+        lastChangedAt: new Date(now.getTime() - 2 * DAY),
+        lastEventTimeMs: 0,
+        createdAt: new Date(now.getTime() - 60 * DAY),
+        updatedAt: new Date(now.getTime() - 2 * DAY),
+      },
+    ]);
+
+    await db.insert(schema.storeEvents).values([
+      {
+        eventId: 'evt_seed_001',
+        userId: 'u_store_active',
+        type: StoreEventType.INITIAL_PURCHASE,
+        eventTimeMs: now.getTime() - 60 * DAY,
+        productId: 'premium_monthly',
+      },
+      {
+        eventId: 'evt_seed_002',
+        userId: 'u_store_active',
+        type: StoreEventType.RENEWAL,
+        eventTimeMs: now.getTime() - 2 * DAY,
+        productId: 'premium_monthly',
+      },
+      {
+        eventId: 'evt_seed_003',
+        userId: 'u_store_expiring',
+        type: StoreEventType.INITIAL_PURCHASE,
+        eventTimeMs: now.getTime() - 29.5 * DAY,
+        productId: 'premium_monthly',
+      },
+      {
+        eventId: 'evt_seed_004',
+        userId: 'u_store_cancelled',
+        type: StoreEventType.CANCELLATION,
+        eventTimeMs: now.getTime() - 1 * DAY,
+        productId: 'premium_monthly',
+      },
+    ]);
+
+    console.log('Seed complete.');
+  } finally {
+    await pool.end();
+  }
 }
+
+seed().catch((err) => {
+  console.error('Seed failed:', err);
+  process.exit(1);
+});
